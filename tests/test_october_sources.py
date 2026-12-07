@@ -8,7 +8,9 @@ def test_current_adjustments_match_revised_workbook():
     rows = load_app_data(SALES_STATIC)["netContributionAdjustments"]
     current = [row for row in rows if row["mr"].startswith("2026.")]
     prior = [row for row in rows if row["mr"].startswith("2025.")]
-    assert len(prior) == 39
+    assert len(prior) == 66
+    assert sum(row["mr"] == "2025.11" for row in prior) == 27
+    assert round(sum(row["nm"] for row in prior if row["mr"] == "2025.11"), 6) == 83.538
     assert len(current) == 26
     assert {month: sum(row["mr"] == month for row in current) for month in {row["mr"] for row in current}} == {
         "2026.08": 19, "2026.09": 7,
@@ -17,15 +19,15 @@ def test_current_adjustments_match_revised_workbook():
     assert round(sum(row["ad"] for row in current), 6) == 123.55915
 
 
-def test_october_sources_and_months():
-    assert '1-10月' in SOURCE_2025_NAME and '1-10月' in SOURCE_2026_NAME
+def test_november_sources_and_months():
+    assert '1-11月' in SOURCE_2025_NAME and '1-11月' in SOURCE_2026_NAME
     assert CUSTOMER_LIST_NAME == '客户清单_11.xlsx'
-    assert YOY_MONTH_ORDER[-1] == '10月'
+    assert YOY_MONTH_ORDER[-1] == '11月'
     for path in [SALES_STATIC, YOY_STATIC]:
         data = load_app_data(path)
-        assert any(row.get('mo') in {'10月', '2026.10'} for row in data['records'])
+        assert any(row.get('mo') in {'11月', '2026.11'} for row in data['records'])
     data = load_app_data(SALES_STATIC)
-    assert {'2025.10', '2026.10'}.issubset(data['monthOrder'])
+    assert {'2025.11', '2026.11'}.issubset(data['monthOrder'])
     assert data['monthOrder'] == sorted({row['mo'] for row in data['records']})
 
 

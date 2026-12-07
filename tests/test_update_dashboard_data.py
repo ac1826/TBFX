@@ -46,14 +46,14 @@ def test_sales_dashboard_contains_comparable_2025_monthly_detail() -> None:
     expected_prior = sales_rows_from_yoy(yoy["records"])
 
     assert len(prior) == len(expected_prior) > 0
-    assert {row["mo"] for row in prior} == {f"2025.{month:02d}" for month in range(1, 11)}
+    assert {row["mo"] for row in prior} == {f"2025.{month:02d}" for month in range(1, 12)}
     assert sum(row["inc"] for row in prior) == pytest.approx(
         yoy["quality"]["detail_totals"]["2025"]["income_k"], abs=0.01
     )
     prior_adjustments = [
         row for row in sales["netContributionAdjustments"] if row["mr"].startswith("2025.")
     ]
-    assert len(prior_adjustments) == 39
+    assert len(prior_adjustments) == 66
 
 
 def test_september_merges_supplement_previous_customer_merges() -> None:
@@ -152,7 +152,7 @@ def test_month_cn_keeps_plain_month_values() -> None:
 
 
 def test_dashboard_filter_orders_include_latest_month_and_eight_channels() -> None:
-    assert YOY_MONTH_ORDER == [f"{month}月" for month in range(1, 11)]
+    assert YOY_MONTH_ORDER == [f"{month}月" for month in range(1, 12)]
     assert YOY_CHANNEL_ORDER == ["烘焙", "休闲", "团膳", "宴席", "零售", "KA", "鲜食工厂", "其他"]
 
 
@@ -161,6 +161,25 @@ def test_sales_region_explicitly_supplies_city() -> None:
     assert city_from_sales_region("河南省郑州市中牟县") == "郑州"
     assert city_from_sales_region("北京(省级)") == "北京"
     assert city_from_sales_region("南方地区") == ""
+
+
+def test_november_master_geo_overrides_ambiguous_legacy_city_aliases() -> None:
+    from tools.update_dashboard_data import NOVEMBER_CITY_ALIASES, enrich_sales
+
+    code = "274874"
+    province, city = NOVEMBER_CITY_ALIASES["北京朝阳"]
+    context = dict.fromkeys(
+        ("canonical_geo", "org_customers", "reference_maps", "canonical_region",
+         "merged_customers", "customer_names", "listed_names", "customer_cities",
+         "name_dimension_index"),
+        {},
+    )
+    context["canonical_geo"] = {code: {"p": "辽宁省", "ct": "北京朝阳"}}
+    context["canonical_channel"] = {code: "零售"}
+    context["master_geo"] = {code: {"p": province, "ct": city}}
+    for year in (2025, 2026):
+        row = enrich_sales({"客户编码": code}, context, year)
+        assert (row["p"], row["ct"], row["ch"], row["mcid"]) == ("北京市", "北京", "零售", code)
 
 
 def test_name_consensus_fills_dimensions_without_merging_customer_identity() -> None:

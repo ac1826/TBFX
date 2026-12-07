@@ -26,10 +26,10 @@ SALES_STATIC = STATIC_DIR / "2026-sales-dashboard.html.gz"
 YOY_STATIC = STATIC_DIR / "2026-vs-2025-yoy-dashboard.html.gz"
 
 F_DIR = Path("F:/llqdocument/大成文件/客户贡献分析")
-SOURCE_2026_NAME = "PFS 26年毛利表1-10月含电商 TOP20新版.xlsx"
-SOURCE_2025_NAME = "PFS 25年毛利表1-10月 含电商 TOP20 -品项实际 新版.xlsx"
+SOURCE_2026_NAME = "PFS 26年毛利表1-11月含电商 TOP20新版.xlsx"
+SOURCE_2025_NAME = "PFS 25年毛利表1-11月 含电商 TOP20 -品项实际 新版.xlsx"
 # Compare only periods supported by both annual workbooks.
-YOY_MONTH_ORDER = [f"{month}月" for month in range(1, 11)]
+YOY_MONTH_ORDER = [f"{month}月" for month in range(1, 12)]
 YOY_CHANNEL_ORDER = ["烘焙", "休闲", "团膳", "宴席", "零售", "KA", "鲜食工厂", "其他"]
 CUSTOMER_MASTER_NAME = "10月客户明细及合并.xlsx"
 CHANNEL_CLASSIFICATION_NAME = "渠道分类.xlsx"
@@ -57,6 +57,11 @@ def read_dashboard_html(path: Path) -> str:
 # Explicit location supplements confirmed from public records or by the user.
 # These are keyed by customer ID; office names are never used to infer geography.
 RESEARCHED_GEO: dict[str, dict[str, str]] = {
+    "274843": {"p": "上海市", "ct": "上海", "source": "用户确认：上海市静安区"},
+    "274844": {"p": "上海市", "ct": "上海", "source": "用户确认：上海市黄浦区"},
+    "274845": {"p": "江苏省", "ct": "苏州", "source": "用户确认：江苏省苏州市苏州工业园区"},
+    "274861": {"p": "山东省", "ct": "烟台", "source": "企查查：烟台市绿博园食品有限公司，https://top.qcc.com/tc/40cbe09d9691.html"},
+    "274865": {"p": "陕西省", "ct": "西安", "source": "企查查：西安沃购贸易有限公司，https://top.qcc.com/tc/305c098b18ee.html"},
     "299156": {"p": "台湾省", "source": "用户确认：中国台湾地区，2026-11-06"},
     "261172": {"p": "广东省", "ct": "广州", "source": "用户确认：广州经济技术开发区东区联广路333号，2026-11-06"},
     "274829": {"p": "陕西省", "ct": "安康", "source": "用户确认：陕西省安康市高新技术产业开发区安康智慧物流园，2026-11-06"},
@@ -179,6 +184,10 @@ def replace_app_data(path: Path, data: dict[str, Any]) -> None:
     if unresolved:
         raise ValueError(f"Missing product classifications: {sorted(unresolved)}")
     data.setdefault("quality", {})["product_classification_overrides"] = PRODUCT_OVERRIDES
+    # Keep source filenames without exposing workstation directories.
+    for key, value in data["quality"].items():
+        if isinstance(value, str) and re.match(r"^[A-Za-z]:[/\\]", value):
+            data["quality"][key] = re.split(r"[/\\]", value)[-1]
     if repaired:
         data["quality"]["product_classification_repairs"] = repaired
     if path == SALES_STATIC:
@@ -199,8 +208,8 @@ def replace_app_data(path: Path, data: dict[str, Any]) -> None:
         text = text.replace(
             "。2025年明细截至8月，同比仅比较双方都有数据的1—8月。", "",
         )
-        text = text.replace("2026年1-8月累计同比2025年分析", "2026年1-10月累计同比2025年分析")
-        text = text.replace("2026年1-9月累计同比2025年分析", "2026年1-10月累计同比2025年分析")
+        text = re.sub(r"2026年1-\d{1,2}月累计同比2025年分析",
+                      f"2026年1-{len(YOY_MONTH_ORDER)}月累计同比2025年分析", text)
     start, end, _ = extract_app_data(text)
     payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
     path.write_bytes(gzip.compress((text[:start] + payload + text[end:]).encode("utf-8"), mtime=0))
@@ -505,6 +514,27 @@ def province_from_city(value: Any, city_to_province: dict[str, str]) -> str:
     return next(iter(provinces)) if len(provinces) == 1 else ""
 
 
+# Exact values in the November master for previously unresolved customer IDs.
+# These are geography aliases, not guesses from customer or office names.
+NOVEMBER_CITY_ALIASES = {
+    "昆山": ("江苏省", "苏州"), "杭州": ("浙江省", "杭州"),
+    "武汉": ("湖北省", "武汉"), "九江": ("江西省", "九江"),
+    "廊坊": ("河北省", "廊坊"), "太原": ("山西省", "太原"),
+    "西安": ("陕西省", "西安"), "滨州": ("山东省", "滨州"),
+    "菏泽": ("山东省", "菏泽"), "玉溪": ("云南省", "玉溪"),
+    "北京朝阳": ("北京市", "北京"), "运城": ("山西省", "运城"),
+    "广州": ("广东省", "广州"), "深圳": ("广东省", "深圳"),
+    "重庆大渡口": ("重庆市", "重庆"), "上海松江": ("上海市", "上海"),
+    "苏州": ("江苏省", "苏州"), "徐州": ("江苏省", "徐州"),
+}
+NOVEMBER_CUSTOMERS = frozenset({
+    "249275", "262924", "262935", "274520", "274827", "274843", "274844",
+    "274845", "274861", "274864", "274865", "274866", "274869", "274870",
+    "274871", "274873", "274874", "274876", "274877", "275944", "275945",
+    "275946", "279896", "279897", "279898",
+})
+
+
 def load_reference_html_maps(path: Path) -> dict[str, dict[str, str]]:
     """Read only unambiguous customer-ID mappings explicitly embedded in the reference dashboard."""
     if not path.exists():
@@ -566,7 +596,8 @@ def load_26_01_region_map(path: Path) -> dict[str, str]:
     return mapping
 
 
-def build_lookup_context(region_master: Path) -> dict[str, Any]:
+def build_lookup_context(region_master: Path, customer_master: Path | None = None) -> dict[str, Any]:
+    customer_master = customer_master or F_DIR / CUSTOMER_MASTER_NAME
     profitability_root = REPO_ROOT.parent / "pfs-profitability-dashboard"
     sys.path.insert(0, str(profitability_root))
     from src.pipeline import (
@@ -581,7 +612,7 @@ def build_lookup_context(region_master: Path) -> dict[str, Any]:
 
     canonical_channel, _ = build_strict_dimension_maps(
         F_DIR / ORG_MASTER_NAME,
-        F_DIR / CUSTOMER_MASTER_NAME,
+        customer_master,
         channel_classification_files=[
             F_DIR / CHANNEL_CLASSIFICATION_NAME,
             F_DIR / CUSTOMER_LIST_NAME,
@@ -620,7 +651,7 @@ def build_lookup_context(region_master: Path) -> dict[str, Any]:
             sales_regions[customer] = sales_region
 
     customer_base = pd.read_excel(
-        F_DIR / CUSTOMER_MASTER_NAME,
+        customer_master,
         sheet_name="基础2渠道类型",
         engine="openpyxl",
     )
@@ -634,8 +665,14 @@ def build_lookup_context(region_master: Path) -> dict[str, Any]:
         for row in customer_base.to_dict("records")
         if clean_code(row.get("客户")) and clean_str(row.get("城市"))
     }
+    master_geo = {}
+    if customer_master.name == "客户渠道及合并11月.xlsx":
+        for customer in NOVEMBER_CUSTOMERS:
+            pair = NOVEMBER_CITY_ALIASES.get(customer_cities.get(customer, ""))
+            if pair:
+                master_geo[customer] = {"p": pair[0], "ct": pair[1]}
     merge_sheet = pd.read_excel(
-        F_DIR / CUSTOMER_MASTER_NAME,
+        customer_master,
         sheet_name="基础3客户合并",
         engine="openpyxl",
     )
@@ -745,8 +782,9 @@ def build_lookup_context(region_master: Path) -> dict[str, Any]:
         "user_confirmed_geo_2026": USER_CONFIRMED_GEO_2026,
         "canonical_region": canonical_region,
         "comparable_region_2026": comparable_region_2026,
-        "tastien_customers": load_tastien_brand_customers(F_DIR / CUSTOMER_MASTER_NAME),
+        "tastien_customers": load_tastien_brand_customers(customer_master),
         "canonical_geo": canonical_geo,
+        "master_geo": master_geo,
         "customer_names": customer_names,
         "customer_cities": customer_cities,
         "merged_customers": merged_customers,
@@ -766,7 +804,13 @@ def office_code(value: Any) -> str:
 
 
 def read_workbook(path: Path, sheet: str) -> pd.DataFrame:
-    return pd.read_excel(path, sheet_name=sheet, header=1, engine="openpyxl")
+    required = {"月份", "销售办事处", "客户编码", "物料号", "销量KG", "销售额", "品类", "品项"}
+    with pd.ExcelFile(path, engine="openpyxl") as workbook:
+        preview = workbook.parse(sheet, header=None, nrows=8)
+        headers = [i for i, row in preview.iterrows() if required <= {str(value).strip() for value in row}]
+        if len(headers) != 1:
+            raise ValueError(f"{path.name}: expected one TOP20 detail header, found {headers}")
+        return workbook.parse(sheet, header=headers[0])
 
 
 def has_delete_marker(*values: Any) -> bool:
@@ -892,6 +936,7 @@ def enrich_sales(record: dict[str, Any], context: dict[str, Any], year: int = 20
     org_customer = context["org_customers"].get(cid) or {}
     reference = context["reference_maps"].get(cid) or {}
     researched = RESEARCHED_GEO.get(cid) or {}
+    master_geo = context.get("master_geo", {}).get(cid, {})
     # The 2026 customer geography is the canonical comparison mapping.  Apply
     # it to both years so a customer does not move between province/city solely
     # because the source workbook is 2025 or 2026.
@@ -903,6 +948,7 @@ def enrich_sales(record: dict[str, Any], context: dict[str, Any], year: int = 20
     merged_org_customer = context["org_customers"].get(merged_id) or {}
     primary_city = (
         confirmed_geo.get("city")
+        or master_geo.get("ct")
         or researched.get("ct")
         or geo.get("ct")
         or context["customer_cities"].get(cid)
@@ -916,7 +962,7 @@ def enrich_sales(record: dict[str, Any], context: dict[str, Any], year: int = 20
     primary_province = (
         "山东省"
         if code == "7420"
-        else confirmed_geo.get("province") or researched.get("p") or geo.get("p") or merged_geo.get("p") or reference.get("p")
+        else confirmed_geo.get("province") or master_geo.get("p") or researched.get("p") or geo.get("p") or merged_geo.get("p") or reference.get("p")
     )
     primary_channel = (
         "电商"
@@ -1281,13 +1327,13 @@ def update_quality_sales(data: dict[str, Any], records: list[dict[str, Any]], ad
     quality = data.setdefault("quality", {})
     quality["comparable_region_rule"] = "两年统一2026年RKA范围：7350、7559及塔斯汀品牌账户归RKA；7550其他客户不迁移；3005及7420特殊口径不变"
     quality["period"] = "2026.01-2026.10"
-    quality["source"] = str(source_2026)
+    quality["source"] = source_2026.name
     quality["income_metric_source"] = "销售额（含税销额）"
     quality["gross_income_metric_source"] = "销售额（含税销额）"
     quality["net_margin_rate_formula"] = "扣除折让运费后的净边贡 / (销售收入 - 分摊后折让)"
     quality["net_income_metric_source"] = "销售收入（未税收入）"
     quality["rows"] = len(records)
-    quality["month_order"] = [f"2026.{month:02d}" for month in range(1, 11)]
+    quality["month_order"] = sorted({row["mo"] for row in records})
     quality["sku_cnt"] = len({record["pc"] for record in records if record.get("pc")})
     quality["customer_cnt"] = len({record["cid"] for record in records if record.get("cid")})
     quality["merged_customer_cnt"] = len({record["mcid"] for record in records if record.get("mcid")})
@@ -1327,8 +1373,8 @@ def update_quality_sales(data: dict[str, Any], records: list[dict[str, Any]], ad
 def update_quality_yoy(data: dict[str, Any], records: list[dict[str, Any]], adjustments: list[dict[str, Any]], source_2025: Path, source_2026: Path, stats_2025: dict[str, Any], stats_2026: dict[str, Any]) -> None:
     quality = data.setdefault("quality", {})
     quality["comparable_region_rule"] = "两年统一2026年RKA范围：7350、7559及塔斯汀品牌账户归RKA；7550其他客户不迁移；3005及7420特殊口径不变"
-    quality["source_2025"] = str(source_2025)
-    quality["source_2026"] = str(source_2026)
+    quality["source_2025"] = source_2025.name
+    quality["source_2026"] = source_2026.name
     quality["income_metric_source_2026"] = "销售额（含税销额）"
     quality["income_metric_source_2025"] = "销售额（含税销额）"
     quality["gross_income_metric_source_2026"] = "销售额（含税销额）"
@@ -1386,6 +1432,10 @@ def main() -> None:
     global UNMAPPED_OUTPUT
     parser = argparse.ArgumentParser(description="按26年1月销售办公室主数据生成TBFX看板")
     parser.add_argument("--region-master", required=True, type=Path, help="包含26年1月Sheet的销售办公室主数据")
+    parser.add_argument("--current", type=Path, default=F_DIR / SOURCE_2026_NAME)
+    parser.add_argument("--customer-master", type=Path, default=F_DIR / CUSTOMER_MASTER_NAME)
+    parser.add_argument("--prior", type=Path, default=F_DIR / SOURCE_2025_NAME)
+    parser.add_argument("--html-output", type=Path, help="可选：本地 HTML 预览输出目录")
     parser.add_argument(
         "--unmapped-output",
         type=Path,
@@ -1394,11 +1444,11 @@ def main() -> None:
     )
     args = parser.parse_args()
     UNMAPPED_OUTPUT = args.unmapped_output
-    source_2026, source_2025 = copy_sources_to_f_dir()
+    source_2026, source_2025 = args.current, args.prior
     print("Loading dashboard templates and mapping tables...", flush=True)
     sales_data = load_app_data(SALES_STATIC)
     yoy_data = load_app_data(YOY_STATIC)
-    context = build_lookup_context(args.region_master)
+    context = build_lookup_context(args.region_master, args.customer_master)
 
     print("Reading annual TOP20 workbooks...", flush=True)
     df_2026 = read_workbook(source_2026, "26")
@@ -1420,10 +1470,10 @@ def main() -> None:
     sales_records = build_sales_records(detail_2026, context)
     detail_2025, adjustment_rows_2025 = split_office_adjustments_2026(clean_2025, 2025)
     adjustments_2025 = build_office_adjustments_2026(adjustment_rows_2025, context, 2025)
-    if len(adjustments_2025) != 39 or not math.isclose(sum(row["nm"] for row in adjustments_2025), 324.4217, abs_tol=1e-6):
+    if len(adjustments_2025) != 66 or not math.isclose(sum(row["nm"] for row in adjustments_2025), 407.9597, abs_tol=1e-6):
         raise ValueError(
             f"2025 office adjustments: rows={len(adjustments_2025)}, "
-            f"net={sum(row['nm'] for row in adjustments_2025)}; expected 39 rows / 324.4217 thousand"
+            f"net={sum(row['nm'] for row in adjustments_2025)}; expected 66 rows / 407.9597 thousand"
         )
     yoy_adjustments = adjustments_2025 + adjustments
     yoy_raw = build_yoy_rows_2025(detail_2025, context) + build_yoy_rows_2026(detail_2026, context)
@@ -1484,14 +1534,16 @@ def main() -> None:
     ]
     sales_data["netContributionAdjustments"] = prior_adjustments + adjustments
     sales_data["quality"]["prior_year_rows"] = len(prior_sales_records)
-    sales_data["quality"]["prior_year_source"] = str(source_2025)
+    sales_data["quality"]["prior_year_source"] = source_2025.name
 
     for path, data in ((SALES_STATIC, sales_data), (YOY_STATIC, yoy_data)):
         replace_app_data(path, data)
 
-    sales_html = gzip.decompress(SALES_STATIC.read_bytes()).decode("utf-8")
-    SALES_SOURCE_HTML.write_text(inject_standalone_customer_yoy(sales_html), encoding="utf-8")
-    YOY_SOURCE_HTML.write_bytes(gzip.decompress(YOY_STATIC.read_bytes()))
+    if args.html_output:
+        args.html_output.mkdir(parents=True, exist_ok=True)
+        sales_html = gzip.decompress(SALES_STATIC.read_bytes()).decode("utf-8")
+        (args.html_output / SALES_STATIC.stem).write_text(inject_standalone_customer_yoy(sales_html), encoding="utf-8")
+        (args.html_output / YOY_STATIC.stem).write_bytes(gzip.decompress(YOY_STATIC.read_bytes()))
 
     print(json.dumps({
         "source_2026": str(source_2026),
