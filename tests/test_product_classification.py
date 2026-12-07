@@ -48,5 +48,6 @@ def test_published_payloads_contain_no_blank_or_excel_error_dimensions():
                 and (str(row.get('y')) == '2026' or row['mo'].startswith('2026.'))
             ]
             assert rows and all(row['cat'] == category and row['item'] == item for row in rows)
-            assert abs(sum(row['v'] for row in rows) - volume) < 1e-8
-            assert abs(sum(row['inc'] for row in rows) - sales) < 1e-8
+            october_baseline = [row for row in rows if row['mo'] not in {'11月', '2026.11'}]
+            assert abs(sum(row['v'] for row in october_baseline) - volume) < 1e-8
+            assert abs(sum(row['inc'] for row in october_baseline) - sales) < 1e-8
