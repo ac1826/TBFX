@@ -1,4 +1,49 @@
 // Customer summary uses the existing sales detail (no second data payload).
+function collectCustomerSummary(source) {
+  const groups = new Map();
+  for (const row of source) {
+    if (!row.mcid) continue;
+    let customer = groups.get(row.mcid);
+    if (!customer) {
+      customer = {id:row.mcid, name:row.mcn || row.mcid, period:'', sales:0, margin:0, base:0,
+        ka:row.mcid.startsWith('MKA_RKA:'), distributor:false, ecommerce:false};
+      groups.set(row.mcid, customer);
+    }
+    if (row.mo >= customer.period && row.mcn) {
+      customer.name = row.mcn;
+      customer.period = row.mo;
+    }
+    customer.sales += Number(row.inc || 0);
+    customer.margin += Number(row.nm || 0);
+    customer.base += Number(row.ni || 0) - Number(row.ad || 0);
+    customer.ka ||= row.ch === 'KA';
+    customer.ecommerce ||= row.ch === '电商';
+    customer.distributor ||= Boolean(row.ch && !['KA','电商','未映射'].includes(row.ch));
+  }
+  return groups;
+}
+
+function customerSummaryMetrics(customer, baseline) {
+  const rate = row => row && Math.abs(row.base) > 1e-10 ? row.margin / row.base : null;
+  const growth = (now, before) => Math.abs(before) > 1e-10 ? (now - before) / Math.abs(before) : null;
+  const currentRate = rate(customer);
+  const priorRate = rate(baseline);
+  return {
+    sales:customer.sales, salesYoy:growth(customer.sales, baseline?.sales),
+    margin:customer.margin, marginYoy:growth(customer.margin, baseline?.margin),
+    rate:currentRate, rateYoy:currentRate === null || priorRate === null ? null : currentRate - priorRate
+  };
+}
+
+function rankCustomerSummary(rows) {
+  return [...collectCustomerSummary(rows).values()].filter(customer => customer.sales > 0)
+    .sort((a,b) => b.sales - a.sales || a.id.localeCompare(b.id)).slice(0,20);
+}
+
+function customerType(customer) {
+  return customer.ka ? 'KA' : customer.distributor ? '经销' : customer.ecommerce ? '电商' : '—';
+}
+
 function customerSummaryData(rows, selectedPeriods, availablePeriods, getPriorRows) {
   const latestYear = availablePeriods.at(-1)?.slice(0, 4);
   const periods = selectedPeriods.length ? [...selectedPeriods].sort() :
@@ -7,47 +52,44 @@ function customerSummaryData(rows, selectedPeriods, availablePeriods, getPriorRo
   const priorPeriods = periods.map(period => String(Number(period.slice(0, 4)) - 1) + period.slice(4));
   const available = new Set(availablePeriods);
   const comparable = priorPeriods.length > 0 && priorPeriods.every(period => available.has(period));
-  const collect = source => {
-    const groups = new Map();
-    for (const row of source) {
-      if (!row.mcid) continue;
-      let customer = groups.get(row.mcid);
-      if (!customer) {
-        customer = {id:row.mcid, name:row.mcn || row.mcid, period:'', sales:0, margin:0, base:0,
-          ka:row.mcid.startsWith('MKA_RKA:'), distributor:false, ecommerce:false};
-        groups.set(row.mcid, customer);
-      }
-      if (row.mo >= customer.period && row.mcn) {
-        customer.name = row.mcn;
-        customer.period = row.mo;
-      }
-      customer.sales += Number(row.inc || 0);
-      customer.margin += Number(row.nm || 0);
-      customer.base += Number(row.ni || 0) - Number(row.ad || 0);
-      customer.ka ||= row.ch === 'KA';
-      customer.ecommerce ||= row.ch === '电商';
-      customer.distributor ||= Boolean(row.ch && !['KA','电商','未映射'].includes(row.ch));
-    }
-    return groups;
-  };
-  const rate = customer => customer && Math.abs(customer.base) > 1e-10 ? customer.margin / customer.base : null;
-  const growth = (now, before) => Math.abs(before) > 1e-10 ? (now - before) / Math.abs(before) : null;
-  const current = collect(rows.filter(row => periodSet.has(row.mo)));
-  const prior = comparable ? collect(getPriorRows(priorPeriods)) : new Map();
-  const top = [...current.values()].filter(customer => customer.sales > 0)
-    .sort((a,b) => b.sales - a.sales || a.id.localeCompare(b.id)).slice(0,20).map(customer => {
-      const baseline = prior.get(customer.id);
-      const currentRate = rate(customer);
-      const priorRate = rate(baseline);
+  const current = rows.filter(row => periodSet.has(row.mo));
+  const prior = comparable ? collectCustomerSummary(getPriorRows(priorPeriods)) : new Map();
+  const top = rankCustomerSummary(current).map(customer => {
       return {
-        name:customer.name,
-        type:customer.ka ? 'KA' : customer.distributor ? '经销' : customer.ecommerce ? '电商' : '—',
-        sales:customer.sales, salesYoy:growth(customer.sales, baseline?.sales),
-        margin:customer.margin, marginYoy:growth(customer.margin, baseline?.margin),
-        rate:currentRate, rateYoy:currentRate === null || priorRate === null ? null : currentRate - priorRate
+        id:customer.id, name:customer.name,
+        type:customerType(customer),
+        ...customerSummaryMetrics(customer, prior.get(customer.id))
       };
     });
   return {top, periods, priorPeriods:comparable ? priorPeriods : [], defaultPeriod:!selectedPeriods.length};
+}
+
+const CUSTOMER_MONTHS_2026 = Array.from({length:12}, (_, index) => `2026.${String(index + 1).padStart(2, '0')}`);
+
+function customerSummaryByMonth(rows, selectedPeriods, availablePeriods, getPriorRows) {
+  const selected = new Set(selectedPeriods);
+  const periods = CUSTOMER_MONTHS_2026.filter(period => !selected.size || selected.has(period));
+  const activePeriods = new Set(periods);
+  const current = rows.filter(row => activePeriods.has(row.mo));
+  const allowed = new Set(availablePeriods);
+  const priorPeriods = new Set(periods.map(period => `2025${period.slice(4)}`).filter(period => allowed.has(period)));
+  const baseline = priorPeriods.size ? getPriorRows([...priorPeriods]) : [];
+  const top = rankCustomerSummary(current);
+  const ids = new Set(top.map(customer => customer.id));
+  const monthly = new Map();
+  for (const row of [...current, ...baseline]) {
+    if (!ids.has(row.mcid)) continue;
+    if (!monthly.has(row.mo)) monthly.set(row.mo, []);
+    monthly.get(row.mo).push(row);
+  }
+  const rollups = new Map([...monthly].map(([period, detail]) => [period, collectCustomerSummary(detail)]));
+  return top.map(customer => ({
+    name:customer.name, type:customerType(customer),
+    months:CUSTOMER_MONTHS_2026.map(period => {
+      const detail = rollups.get(period)?.get(customer.id);
+      return detail ? customerSummaryMetrics(detail, rollups.get(`2025${period.slice(4)}`)?.get(customer.id)) : null;
+    })
+  }));
 }
 
 function customerSummaryRuntime() {
@@ -66,19 +108,14 @@ function customerSummaryRuntime() {
     <p class="customer-summary-scroll-note">横向滑动查看全部指标</p>
     <div class="table-wrap customer-summary-scroll" tabindex="0" role="region" aria-labelledby="customer-summary-title">
       <table aria-labelledby="customer-summary-title">
-        <colgroup>
-          <col class="summary-rank-col"><col class="summary-name-col">
-          <col class="summary-amount-col"><col class="summary-change-col">
-          <col class="summary-amount-col"><col class="summary-change-col">
-          <col class="summary-rate-col"><col class="summary-rate-change-col">
-          <col class="summary-type-col">
-        </colgroup>
-        <thead><tr>
-          <th scope="col">排名</th><th scope="col">客户名称</th>
-          <th scope="col">销额</th><th scope="col">销额同比</th>
-          <th scope="col">净边贡</th><th scope="col">净边贡同比</th>
-          <th scope="col">净边贡率</th><th scope="col">净边贡率同比</th><th scope="col">类型</th>
-        </tr></thead>
+        <thead>
+          <tr><th scope="col" rowspan="2" class="customer-rank-col">排名</th><th scope="col" rowspan="2" class="customer-name-col">客户名称</th>
+            <th scope="col" rowspan="2">类型</th>
+            ${CUSTOMER_MONTHS_2026.map((_, index) => `<th scope="colgroup" colspan="6" class="month-start">${index + 1}月</th>`).join('')}
+          </tr>
+          <tr>${CUSTOMER_MONTHS_2026.map(() => ['销额','销额同比','净边贡','净边贡同比','净边贡率','净边贡率同比']
+            .map((label, index) => `<th scope="col"${index ? '' : ' class="month-start"'}>${label}</th>`).join('')).join('')}</tr>
+        </thead>
         <tbody></tbody>
       </table>
     </div>`;
@@ -90,26 +127,12 @@ function customerSummaryRuntime() {
     .customer-summary-period { margin:8px 0 12px; color:var(--muted); font-size:13px; line-height:1.5; }
     .customer-summary-scroll { max-height:none; container-type:inline-size; }
     .customer-summary-scroll:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
-    .customer-summary table {
-      --summary-name-width:clamp(166px, 12cqw, 196px);
-      --summary-type-width:clamp(96px, 15cqw, 192px);
-      /* Give type a bounded share before distributing the remainder across the metrics. */
-      --summary-extra:calc((max(780px, 100cqw) - 508px - var(--summary-name-width) - var(--summary-type-width)) / 6);
-      min-width:780px; table-layout:fixed; font-variant-numeric:tabular-nums;
-    }
-    .customer-summary .summary-rank-col { width:40px; }
-    .customer-summary .summary-name-col { width:166px; width:var(--summary-name-width); }
-    .customer-summary .summary-amount-col,
-    .customer-summary .summary-rate-col { width:calc(72px + var(--summary-extra)); }
-    .customer-summary .summary-change-col { width:calc(78px + var(--summary-extra)); }
-    .customer-summary .summary-rate-change-col { width:calc(96px + var(--summary-extra)); }
-    .customer-summary .summary-type-col { width:96px; width:var(--summary-type-width); }
-    .customer-summary :is(th,td) { padding:6px 8px; line-height:1.35; }
-    .customer-summary :is(th,td):nth-child(n+3):nth-child(-n+8) { text-align:right; }
-    .customer-summary :is(th,td):first-child { text-align:center; color:var(--muted); }
-    .customer-summary :is(th,td):last-child:not([colspan]) { text-align:center; border-left:1px solid var(--line); }
-    .customer-summary tbody th { position:static; background:transparent; color:var(--text);
-      font-weight:600; white-space:normal; overflow-wrap:anywhere; }
+    .customer-summary table { width:max-content; min-width:100%; font-variant-numeric:tabular-nums; }
+    .customer-summary :is(th,td) { position:static; padding:6px 8px; line-height:1.35; text-align:right; }
+    .customer-summary thead th { text-align:center; }
+    .customer-summary .customer-rank-col { position:sticky; left:0; z-index:2; width:42px; min-width:42px; text-align:center; background:#f8fafc; }
+    .customer-summary .customer-name-col { position:sticky; left:42px; z-index:2; width:166px; min-width:166px; text-align:left; background:#f8fafc; white-space:normal; overflow-wrap:anywhere; }
+    .customer-summary .month-start { border-left:1px solid var(--line); }
     .customer-summary tbody tr:nth-child(even) { background:#f8fafc; }
     .customer-summary tbody tr:hover { background:#eef8f8; }
     .customer-summary .customer-type { display:inline-block; padding:2px 7px; border-radius:4px;
@@ -120,7 +143,7 @@ function customerSummaryRuntime() {
     .customer-summary-scroll-note { display:none; margin:0 0 8px; font-size:12px; color:var(--muted); }
     @media (max-width:820px) {
       .customer-summary-scroll-note { display:block; }
-      .customer-summary table { --summary-name-width:132px; }
+      .customer-summary .customer-name-col { width:122px; min-width:122px; }
     }
   `;
   document.head.append(style);
@@ -128,39 +151,10 @@ function customerSummaryRuntime() {
   const periodLabel = section.querySelector('.customer-summary-period');
   const body = section.querySelector('tbody');
   const money = new Intl.NumberFormat('zh-CN', {maximumFractionDigits:0});
-  const describe = periods => {
-    const byYear = new Map();
-    periods.forEach(period => {
-      const [year, month] = period.split('.');
-      if (!byYear.has(year)) byYear.set(year, []);
-      byYear.get(year).push(Number(month));
-    });
-    return [...byYear].map(([year, months]) => {
-      const first = months[0], last = months.at(-1);
-      return year + '年' + (months.length > 1 && last - first + 1 === months.length ?
-        first + '–' + last : months.join('、')) + '月';
-    }).join('；');
-  };
-  const priorRows = periods => {
-    const months = new Set(periods);
-    const cats = getMultiValues('categoryFilter');
-    const channels = getMultiValues('channelFilter');
-    const regions = getMultiValues('regionFilter');
-    const item = document.getElementById('itemFilter').value;
-    const kw = document.getElementById('searchInput').value.trim().toLowerCase();
-    return currentScopeRows(RAW.filter(r =>
-      months.has(r.mo) && (!cats.length || cats.includes(r.cat)) &&
-      (item === '__ALL__' || r.item === item) &&
-      (!channels.length || channels.includes(r.ch)) && (!regions.length || regions.includes(r.nr)) &&
-      (!kw || `${r.pc} ${r.pn} ${r.cn} ${r.cid} ${r.mcn} ${r.mcid} ${r.o} ${r.nr}`.toLowerCase().includes(kw))
-    ));
-  };
+  const priorRows = periods => currentScopeRows(currentRows(periods));
   function draw(rows) {
-    const data = customerSummaryData(currentScopeRows(rows), getMultiValues('monthFilter'), MONTH_ORDER, priorRows);
-    periodLabel.textContent = (data.defaultPeriod ? '默认：' : '所选期间：') + describe(data.periods) +
-      ' · ' + currentScopeLabel() + (data.priorPeriods.length ?
-        ' · 同比：' + describe(data.priorPeriods) : ' · 无完整上年同期') +
-      ' · — 表示无可比值';
+    const data = customerSummaryByMonth(currentScopeRows(rows), getMultiValues('monthFilter'), MONTH_ORDER, priorRows);
+    periodLabel.textContent = `2026年1–12月 · ${currentScopeLabel()} · — 表示无数据或无可比值`;
     const add = (tr, value, {header=false, className=''} = {}) => {
       const cell = document.createElement(header ? 'th' : 'td');
       if (header) cell.scope = 'row';
@@ -176,23 +170,27 @@ function customerSummaryRuntime() {
         {className:rounded > 0 ? 'positive' : rounded < 0 ? 'negative' : ''});
     };
     const fragment = document.createDocumentFragment();
-    data.top.forEach((customer,index) => {
+    data.forEach((customer,index) => {
       const tr = document.createElement('tr');
-      add(tr, String(index + 1).padStart(2,'0'));
-      add(tr, customer.name, {header:true});
-      add(tr, money.format(customer.sales)); delta(tr, customer.salesYoy, '%');
-      add(tr, money.format(customer.margin)); delta(tr, customer.marginYoy, '%');
-      add(tr, customer.rate === null ? '—' : (customer.rate * 100).toFixed(1) + '%');
-      delta(tr, customer.rateYoy, ' pp');
+      add(tr, String(index + 1).padStart(2,'0'), {className:'customer-rank-col'});
+      add(tr, customer.name, {header:true, className:'customer-name-col'});
       const type = document.createElement('span');
       type.className = 'customer-type' + (customer.type === 'KA' ? ' customer-type-ka' : '');
       type.textContent = customer.type;
       add(tr, '').append(type);
+      for (const month of customer.months) {
+        add(tr, month ? money.format(month.sales) : '—', {className:'month-start'});
+        delta(tr, month?.salesYoy ?? null, '%');
+        add(tr, month ? money.format(month.margin) : '—');
+        delta(tr, month?.marginYoy ?? null, '%');
+        add(tr, month?.rate == null ? '—' : (month.rate * 100).toFixed(1) + '%');
+        delta(tr, month?.rateYoy ?? null, ' pp');
+      }
       fragment.append(tr);
     });
-    if (!data.top.length) {
+    if (!data.length) {
       const tr = document.createElement('tr');
-      add(tr, '当前筛选没有可排名的客户销额。', {className:'customer-empty'}).colSpan = 9;
+      add(tr, '当前筛选没有可排名的客户销额。', {className:'customer-empty'}).colSpan = 3 + CUSTOMER_MONTHS_2026.length * 6;
       fragment.append(tr);
     }
     body.replaceChildren(fragment);
@@ -205,4 +203,4 @@ function customerSummaryRuntime() {
   draw(currentRows());
 }
 
-if (typeof module !== 'undefined') module.exports = {customerSummaryData};
+if (typeof module !== 'undefined') module.exports = {customerSummaryData, customerSummaryByMonth};
