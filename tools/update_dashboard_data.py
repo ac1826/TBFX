@@ -810,7 +810,10 @@ def read_workbook(path: Path, sheet: str) -> pd.DataFrame:
         headers = [i for i, row in preview.iterrows() if required <= {str(value).strip() for value in row}]
         if len(headers) != 1:
             raise ValueError(f"{path.name}: expected one TOP20 detail header, found {headers}")
-        return workbook.parse(sheet, header=headers[0])
+        frame = workbook.parse(sheet, header=headers[0])
+        if sheet == "26" and "实际出厂边贡" not in frame.columns:
+            frame.rename(columns={"出厂边贡": "实际出厂边贡"}, inplace=True)
+        return frame
 
 
 def has_delete_marker(*values: Any) -> bool:
